@@ -33,6 +33,9 @@ CALENDARS = [("orbiart01@gmail.com", "오르비"), ("schedulemanager05@gmail.com
 CHECK_DAYS = 14  # 이미 채운 줄 중 캘린더와 다시 맞춰 볼 기간
 # 직원 작가 — 자기가 찍은 건 자기가 편집한다. 그 외 편집자는 사장님이 정한다.
 STAFF = {"노시진", "유진환", "이지연", "배지현", "김희채", "박혜지", "김재형"}
+# 초상권 금지 신부는 신부이름(D) 칸을 사장님이 쓰던 연한 빨강으로 칠한다. 문제없는 사람은 그대로.
+NO_PHOTO_BG = {"red": 0.95686275, "green": 0.8, "blue": 0.8}  # #F4CCCC
+NO_PHOTO_NEG = re.compile(r"비동의|미동의|거부|금지|보호|원치|원하지|않|동의\s*[xX×]|[xX×]")
 
 
 # ---------- 구글 연결 ----------
@@ -119,6 +122,18 @@ def title_parts(title):
     return segs[0], name, d.group(1) if d else ""
 
 
+def no_photo(title, text):
+    """초상권 금지면 (True, 근거). 제목 표기(초상권금지·비동의)가 1순위, 없으면 예약서 본문의
+    '초상권 … 비동의/미동의/거부/동의x/원하지 않/보호' 를 본다. 그냥 '초상권 동의합니다' 는 아님."""
+    if "초상권" in title:
+        return True, "제목"
+    for m in re.finditer(r"초상권", text):
+        near = text[m.start():m.start() + 40].split("\n")[0]
+        if NO_PHOTO_NEG.search(near):
+            return True, "본문: " + " ".join(near.split())
+    return False, ""
+
+
 def wanted(title):
     t = title.strip()
     if re.match(r"(예약변경|날짜변경|예약취소)", t):
@@ -157,8 +172,10 @@ def fetch(cal, start, end):
                 email = found[0] if found else ""
                 phone = clean_phone(raw_phone)
                 note = raw_phone.replace(phone, "").strip(" -<>")
+                nophoto, why = no_photo(title, text)
                 out.append(dict(date=day, cal=label, title=title, time=t, d=d,
-                                bride=bride, phone=phone, email=email, note=note))
+                                bride=bride, phone=phone, email=email, note=note,
+                                nophoto=nophoto, nophoto_why=why))
             token = r.get("nextPageToken")
             if not token:
                 break
@@ -205,6 +222,51 @@ def insert_rows(sh, after_row, n):
                             "endRowIndex": after_row + n, "startColumnIndex": c0, "endColumnIndex": c1},
             "pasteType": "PASTE_NORMAL"}})
     sh.spreadsheets().batchUpdate(spreadsheetId=SPREADSHEET_ID, body={"requests": req}).execute()
+
+
+def paint_no_photo(sh, row_numbers):
+    """신부이름(D) 칸만 연한 빨강. 칠하기만 하고 지우지는 않는다."""
+    req = [{"repeatCell": {
+        "range": {"sheetId": SHEET_GID, "startRowIndex": rn - 1, "endRowIndex": rn,
+                  "startColumnIndex": 3, "endColumnIndex": 4},
+        "cell": {"userEnteredFormat": {"backgroundColor": NO_PHOTO_BG}},
+        "fields": "userEnteredFormat.backgroundColor"}} for rn in sorted(set(row_numbers))]
+    if req:
+        sh.spreadsheets().batchUpdate(spreadsheetId=SPREADSHEET_ID, body={"requests": req}).execute()
+
+
+def d_colors(sh, first, last):
+    r = sh.spreadsheets().get(
+        spreadsheetId=SPREADSHEET_ID, ranges=[f"{SHEET}!D{first}:D{last}"],
+        fields="sheets.data.rowData.values.userEnteredFormat.backgroundColor").execute()
+    out = {}
+    for i, row in enumerate(r["sheets"][0]["data"][0].get("rowData", [])):
+        v = (row.get("values") or [{}])[0]
+        out[first + i] = v.get("userEnteredFormat", {}).get("backgroundColor")
+    return out
+
+
+def is_painted(bg):
+    return bool(bg) and abs(bg.get("red", 0) - 0.957) < 0.02 and abs(bg.get("green", 0) - 0.8) < 0.02 \
+        and abs(bg.get("blue", 0) - 0.8) < 0.02
+
+
+def paint_pass(sh, rows, events, since, dry=False):
+    """since 이후 시트에 있는 신부 중 초상권 금지인데 아직 안 칠한 칸을 칠한다."""
+    rows_in = [(rn, r) for rn, r in rows if r[0] >= str(since) and r[3].strip()
+               and re.match(r"\d{4}-\d{2}-\d{2}", r[0])]
+    if not rows_in:
+        return []
+    colors = d_colors(sh, rows_in[0][0], rows_in[-1][0])
+    todo, lines = [], []
+    for rn, r in rows_in:
+        m = [e for e in events if e["date"] == r[0] and same_person(r[3], e["bride"])]
+        if m and m[0]["nophoto"] and not is_painted(colors.get(rn)):
+            todo.append(rn)
+            lines.append(f"  {r[0]} {r[3]}(행 {rn}) — {m[0]['nophoto_why']}")
+    if todo and not dry:
+        paint_no_photo(sh, todo)
+    return lines
 
 
 # ---------- 실행 ----------
@@ -279,6 +341,11 @@ def run(dry=False, today=None):
             spreadsheetId=SPREADSHEET_ID,
             body={"valueInputOption": "RAW", "data": writes}).execute()
     report.append(f"새로 채움: {added}건" + (" (미리보기, 안 씀)" if dry else ""))
+
+    # 3) 초상권 금지 신부이름 빨강 — 새로 채운 줄 + 직전 점검 기간
+    painted = paint_pass(sh, read_sheet(sh) if writes and not dry else rows, events, check_from, dry)
+    report.append(f"초상권 금지 칠함: {len(painted)}건" + (" (미리보기)" if dry and painted else ""))
+    report += painted
     if notes:
         report.append("확인 필요:")
         report += notes
@@ -292,9 +359,17 @@ def notify(msg):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("cmd", choices=["auth", "run"])
+    p.add_argument("cmd", choices=["auth", "run", "paint"])
     p.add_argument("--dry", action="store_true")
+    p.add_argument("--since", help="paint: 이 날짜부터 칠하기 (YYYY-MM-DD)")
     a = p.parse_args()
+    if a.cmd == "paint":  # 지난 줄 한꺼번에 칠하기
+        sh, cal = services()
+        since = dt.date.fromisoformat(a.since)
+        lines = paint_pass(sh, read_sheet(sh), fetch(cal, since, dt.date.today()), since, a.dry)
+        print(f"초상권 금지 칠함: {len(lines)}건" + (" (미리보기)" if a.dry else ""))
+        print("\n".join(lines))
+        return
     if a.cmd == "auth":
         services()
         print("승인 완료")
