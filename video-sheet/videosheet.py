@@ -122,16 +122,72 @@ def title_parts(title):
     return segs[0], name, d.group(1) if d else ""
 
 
+# 완곡한 말도 잡는다(2026-11-30 사장님: "사진이 안 올라갔으면 좋겠어요" 같은 것도).
+# 한 문장 안에 '어디에 올리는지' 말 + '싫다' 말이 같이 있으면 금지로 본다.
+NO_PHOTO_WHERE = re.compile(
+    r"홈페이지|홈폐이지|홈피|sns|인스타|블로그|유튜브|카페|포트폴리오|포토폴리오|포폴|홍보|광고|마케팅|"
+    r"온라인|게시|업로드|올라|올리|공개|(사진|영상|촬영본|촬영물|얼굴)\S{0,4}\s?노출", re.I)
+NO_PHOTO_NO = re.compile(
+    r"원치|원하지|희망하지|않|말아|말았|안\s?올|안\s?해|안\s?하|안\s?됐|안\s?되|[xX×]|금지|비공개|모자이크|"
+    r"부담|싫|자제|삼가|미리\s?말씀|동의\s?(하지|안|x)|비동의|미동의|거부")
+
+
 def no_photo(title, text):
-    """초상권 금지면 (True, 근거). 제목 표기(초상권금지·비동의)가 1순위, 없으면 예약서 본문의
-    '초상권 … 비동의/미동의/거부/동의x/원하지 않/보호' 를 본다. 그냥 '초상권 동의합니다' 는 아님."""
+    """초상권 금지면 (True, 근거). 제목의 '초상권' 표기가 1순위, 없으면 예약서 본문에서
+    '초상권 … 비동의/미동의/거부/보호' 또는 완곡한 말('홈페이지·SNS에 안 올라갔으면',
+    '포트폴리오 용도 원치 않음', '얼굴 모자이크' 등)을 찾는다. 그냥 '초상권 동의합니다' 는 아님."""
     if "초상권" in title:
         return True, "제목"
     for m in re.finditer(r"초상권", text):
         near = text[m.start():m.start() + 40].split("\n")[0]
         if NO_PHOTO_NEG.search(near):
             return True, "본문: " + " ".join(near.split())
+    for sent in re.split(r"[.!?\n]|ㅠ+|ㅜ+|\s-\s|\*|•|=====", text):
+        if "팔로우" in sent or "얼굴 선호" in sent:
+            continue
+        if NO_PHOTO_WHERE.search(sent) and NO_PHOTO_NO.search(sent):
+            return True, "본문: " + " ".join(sent.split())[:80]
     return False, ""
+
+
+# 신부이름(D) 칸 메모 — 예약서의 촬영·편집 요청사항만 (2026-11-30 사장님).
+NOTE_TAG = "[예약서 요청사항]"  # 내가 단 메모 표시. 이 표시 없는 메모(사람이 단 것)는 건드리지 않는다.
+NOTE_DROP = re.compile(
+    r"현금영수증|추천인|짝[꿍궁]|후기\s?(이벤트|할인|작성|참여)|후기이벤트|이벤트\s?참여|반값|https?://|"
+    r"^\d{6}\s?\S+$|^\d{8}\s?\S+$|예약금|잔금|입금|카드결제|^_{3,}|^[-=]{3,}$|^없음$|^x$|"
+    r"계약후기|다렉|얼리|패키지|당일\s?\d|^(심플|베이직|프리미엄|DVD|디비디)\s?\d|"
+    # 편집자가 보는 시트라 상담 내부 메모·연락 기록·돈·앨범은 뺀다
+    r"갑질|네거티브|진상|예민|까칠|까다|블랙|컴플|무례|부재|전화|통화|콜백|문자|연락|번호|"
+    r"01[016789][\s\-.]?\d{3,4}[\s\-.]?\d{4}|"
+    r"할인|\d+\s?만원|=\s?\d+\s*$|\d+\s?=\s?\d+|금액|결제|계약금|^[-+]\d+$|"
+    r"앨범|주소|예약자|\d{4,8}\s?[가-힣]{2,4}\]?\)?\s*(입니다\.?)?$|"
+    r"^\*?신부요청\s*:?$|^\(당일 상황에 따라\)$|"
+    r"^(안녕하세요|감사합니다|잘\s?부탁드[려립]니다)[\s.!~^ㅎ]*$")
+# '채널톡 - 1102 ✔️ …', '★★카톡 요청★★' 같은 상담 기록 머리는 떼고 내용만 남긴다
+NOTE_CHAT = re.compile(
+    r"^[★\s]*(\d[\d./]*\s*)?(채널톡|카톡\s?요청(사항)?|식순\s?있음|요청사항)?[★\s\-:]*[\d./]*\s*(✔️|✔)?[★\s\-:]*")
+NOTE_LABEL = re.compile(r"^(\d\)\s*)?(기타\s*)?특이사항\s*(및\s*요구사항)?\s*:?\s*|^\*?특이사항\s*:\s*")
+PRICE_LINE = re.compile(r"=====금액|(심플|베이직|프리미엄|반값)\s?\d+.*[-+=]|^\s*(심플|베이직|프리미엄)\s?\d+\s*/")
+
+
+def request_note(label, text):
+    """예약서에서 촬영·편집 요청만 뽑아 메모 글로. 없으면 ''."""
+    if label == "마리안웨딩":
+        body = text.split("2. 옵션 작성 항목", 1)[1] if "2. 옵션 작성 항목" in text else ""
+    else:
+        body = re.split(r"메이크업샵\s*IN/OUT시간[^\n]*\n", text, maxsplit=1)
+        body = body[1] if len(body) > 1 else ""
+    out = []
+    for line in body.split("\n"):
+        if PRICE_LINE.search(line):
+            break
+        line = NOTE_LABEL.sub("", " ".join(line.split()))
+        line = NOTE_CHAT.sub("", line).strip()
+        if not line or NOTE_DROP.search(line) or not re.search(r"[가-힣a-zA-Z]{2}", line):
+            continue
+        if line not in out:
+            out.append(line)
+    return "\n".join(out)[:3000]
 
 
 def wanted(title):
@@ -175,7 +231,8 @@ def fetch(cal, start, end):
                 nophoto, why = no_photo(title, text)
                 out.append(dict(date=day, cal=label, title=title, time=t, d=d,
                                 bride=bride, phone=phone, email=email, note=note,
-                                nophoto=nophoto, nophoto_why=why))
+                                nophoto=nophoto, nophoto_why=why,
+                                request=request_note(label, text)))
             token = r.get("nextPageToken")
             if not token:
                 break
@@ -235,15 +292,33 @@ def paint_no_photo(sh, row_numbers):
         sh.spreadsheets().batchUpdate(spreadsheetId=SPREADSHEET_ID, body={"requests": req}).execute()
 
 
-def d_colors(sh, first, last):
+def d_cells(sh, first, last):
+    """D 칸의 배경색과 메모."""
     r = sh.spreadsheets().get(
         spreadsheetId=SPREADSHEET_ID, ranges=[f"{SHEET}!D{first}:D{last}"],
-        fields="sheets.data.rowData.values.userEnteredFormat.backgroundColor").execute()
+        fields="sheets.data.rowData.values(userEnteredFormat.backgroundColor,note)").execute()
     out = {}
     for i, row in enumerate(r["sheets"][0]["data"][0].get("rowData", [])):
         v = (row.get("values") or [{}])[0]
-        out[first + i] = v.get("userEnteredFormat", {}).get("backgroundColor")
+        out[first + i] = (v.get("userEnteredFormat", {}).get("backgroundColor"), v.get("note", ""))
     return out
+
+
+def note_text(e):
+    head = [NOTE_TAG]
+    if e["nophoto"]:
+        head.append("※ 초상권 금지 — " + ("캘린더 제목" if e["nophoto_why"] == "제목" else e["nophoto_why"]))
+    return "\n".join(head + ([e["request"]] if e["request"] else []))
+
+
+def write_notes(sh, notes):
+    req = [{"repeatCell": {
+        "range": {"sheetId": SHEET_GID, "startRowIndex": rn - 1, "endRowIndex": rn,
+                  "startColumnIndex": 3, "endColumnIndex": 4},
+        "cell": {"note": t}, "fields": "note"}} for rn, t in notes]
+    for i in range(0, len(req), 200):
+        sh.spreadsheets().batchUpdate(spreadsheetId=SPREADSHEET_ID,
+                                      body={"requests": req[i:i + 200]}).execute()
 
 
 def is_painted(bg):
@@ -257,16 +332,30 @@ def paint_pass(sh, rows, events, since, dry=False):
                and re.match(r"\d{4}-\d{2}-\d{2}", r[0])]
     if not rows_in:
         return []
-    colors = d_colors(sh, rows_in[0][0], rows_in[-1][0])
-    todo, lines = [], []
+    cells = d_cells(sh, rows_in[0][0], rows_in[-1][0])
+    todo, lines, notes, skipped = [], [], [], []
     for rn, r in rows_in:
         m = [e for e in events if e["date"] == r[0] and same_person(r[3], e["bride"])]
-        if m and m[0]["nophoto"] and not is_painted(colors.get(rn)):
+        if not m:
+            continue
+        e = m[0]
+        bg, old = cells.get(rn, (None, ""))
+        if e["nophoto"] and not is_painted(bg):
             todo.append(rn)
-            lines.append(f"  {r[0]} {r[3]}(행 {rn}) — {m[0]['nophoto_why']}")
-    if todo and not dry:
-        paint_no_photo(sh, todo)
-    return lines
+            lines.append(f"  {r[0]} {r[3]}(행 {rn}) — {e['nophoto_why']}")
+        if e["request"] or e["nophoto"]:
+            new = note_text(e)
+            if old and not old.startswith(NOTE_TAG):
+                skipped.append(f"  {r[0]} {r[3]}(행 {rn}) — 사람이 단 메모가 있어 그대로 둠")
+            elif old != new:
+                notes.append((rn, new))
+    if not dry:
+        if todo:
+            paint_no_photo(sh, todo)
+        if notes:
+            write_notes(sh, notes)
+    lines.append(f"요청사항 메모: {len(notes)}건 달거나 고침" + (" (미리보기)" if dry else ""))
+    return lines + skipped
 
 
 # ---------- 실행 ----------
@@ -344,7 +433,7 @@ def run(dry=False, today=None):
 
     # 3) 초상권 금지 신부이름 빨강 — 새로 채운 줄 + 직전 점검 기간
     painted = paint_pass(sh, read_sheet(sh) if writes and not dry else rows, events, check_from, dry)
-    report.append(f"초상권 금지 칠함: {len(painted)}건" + (" (미리보기)" if dry and painted else ""))
+    report.append("초상권 금지 칠함 · 요청사항 메모:")
     report += painted
     if notes:
         report.append("확인 필요:")
@@ -367,7 +456,6 @@ def main():
         sh, cal = services()
         since = dt.date.fromisoformat(a.since)
         lines = paint_pass(sh, read_sheet(sh), fetch(cal, since, dt.date.today()), since, a.dry)
-        print(f"초상권 금지 칠함: {len(lines)}건" + (" (미리보기)" if a.dry else ""))
         print("\n".join(lines))
         return
     if a.cmd == "auth":
