@@ -33,6 +33,9 @@ CALENDARS = [("orbiart01@gmail.com", "오르비"), ("schedulemanager05@gmail.com
 CHECK_DAYS = 14  # 이미 채운 줄 중 캘린더와 다시 맞춰 볼 기간
 # 직원 작가 — 자기가 찍은 건 자기가 편집한다. 그 외 편집자는 사장님이 정한다.
 STAFF = {"노시진", "유진환", "이지연", "배지현", "김희채", "박혜지", "김재형"}
+# 편집 배정 — 한 주(월~일, 예식 날짜 기준)에 자기 촬영분 포함 이만큼 되게 빈 편집자 칸을 채운다 (2026-11-30 사장님).
+# 유진환·노시진은 사장님 밑 다른 작가들 편집도 해서 4개, 이지연 10개. 나머지 빈칸은 사장님이 정한다.
+EDIT_QUOTA = {"이지연": 10, "유진환": 4, "노시진": 4}
 # 초상권 금지 신부는 신부이름(D) 칸을 사장님이 쓰던 연한 빨강으로 칠한다. 문제없는 사람은 그대로.
 NO_PHOTO_BG = {"red": 0.95686275, "green": 0.8, "blue": 0.8}  # #F4CCCC
 NO_PHOTO_NEG = re.compile(r"비동의|미동의|거부|금지|보호|원치|원하지|않|동의\s*[xX×]|[xX×]")
@@ -358,6 +361,38 @@ def paint_pass(sh, rows, events, since, dry=False):
     return lines + skipped
 
 
+def assign_editors(sh, rows, monday, dry=False):
+    """monday 주의 빈 편집자(K) 칸을 EDIT_QUOTA 만큼 나눠 채운다. 주 안에 고르게 섞이도록 비례 배분."""
+    days = {str(monday + dt.timedelta(days=i)) for i in range(7)}
+    week = [(rn, r) for rn, r in rows if r[0] in days and r[3].strip()]
+    have = {n: sum(1 for _, r in week if norm(r[10]).startswith(n)) for n in EDIT_QUOTA}
+    need = {n: max(0, q - have[n]) for n, q in EDIT_QUOTA.items()}
+    blank = [rn for rn, r in week if not r[10].strip()]
+    total = sum(need.values())
+    given = {n: 0 for n in EDIT_QUOTA}
+    picks = []
+    m = min(total, len(blank))
+    spots = [blank[int(k * len(blank) / m)] for k in range(m)] if m else []  # 토·일 고르게
+    for k in range(m):
+        n = max((n for n in need if given[n] < need[n]),
+                key=lambda n: need[n] * (k + 1) / total - given[n])
+        given[n] += 1
+        picks.append((spots[k], n))
+    if picks and not dry:
+        sh.spreadsheets().values().batchUpdate(spreadsheetId=SPREADSHEET_ID, body={
+            "valueInputOption": "RAW",
+            "data": [{"range": f"{SHEET}!K{rn}", "values": [[n]]} for rn, n in picks]}).execute()
+    by = {r_: r for r_, r in week}
+    lines = [f"편집 배정 {monday}~{monday + dt.timedelta(days=6)}: 빈칸 {len(blank)} → "
+             + ", ".join(f"{n} +{given[n]} (총 {have[n] + given[n]})" for n in EDIT_QUOTA)
+             + f" · 남은 빈칸 {len(blank) - len(picks)}" + (" (미리보기)" if dry else "")]
+    lines += [f"  {by[rn][0]} {by[rn][3]}(행 {rn}, 촬영 {by[rn][6]}) → {n}" for rn, n in picks]
+    left = [rn for rn in blank if rn not in dict(picks)]
+    if left:
+        lines.append("  남은 빈칸: " + ", ".join(f"{by[rn][0][5:]} {by[rn][3]}({by[rn][6]})" for rn in left))
+    return lines
+
+
 # ---------- 실행 ----------
 
 def run(dry=False, today=None):
@@ -435,6 +470,14 @@ def run(dry=False, today=None):
     painted = paint_pass(sh, read_sheet(sh) if writes and not dry else rows, events, check_from, dry)
     report.append("초상권 금지 칠함 · 요청사항 메모:")
     report += painted
+
+    # 4) 편집 배정 — 이번에 새로 채운 주 중 일요일까지 끝난 주
+    rows = read_sheet(sh) if not dry else rows
+    mondays = sorted({dt.date.fromisoformat(e["date"]) - dt.timedelta(days=dt.date.fromisoformat(e["date"]).weekday())
+                      for ds in by_date if ds >= str(start) for e in by_date[ds]})
+    for mon in mondays:
+        if mon + dt.timedelta(days=6) <= yesterday:
+            report += assign_editors(sh, rows, mon, dry)
     if notes:
         report.append("확인 필요:")
         report += notes
@@ -448,10 +491,15 @@ def notify(msg):
 
 def main():
     p = argparse.ArgumentParser()
-    p.add_argument("cmd", choices=["auth", "run", "paint"])
+    p.add_argument("cmd", choices=["auth", "run", "paint", "editors"])
     p.add_argument("--dry", action="store_true")
     p.add_argument("--since", help="paint: 이 날짜부터 칠하기 (YYYY-MM-DD)")
     a = p.parse_args()
+    if a.cmd == "editors":  # 한 주 편집 배정: editors --since 그 주 월요일
+        sh, _ = services()
+        d = dt.date.fromisoformat(a.since)
+        print("\n".join(assign_editors(sh, read_sheet(sh), d - dt.timedelta(days=d.weekday()), a.dry)))
+        return
     if a.cmd == "paint":  # 지난 줄 한꺼번에 칠하기
         sh, cal = services()
         since = dt.date.fromisoformat(a.since)
