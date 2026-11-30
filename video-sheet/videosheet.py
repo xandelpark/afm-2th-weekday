@@ -39,8 +39,9 @@ EDIT_RATIO = {"이지연": 2, "노시진": 1, "유진환": 1}
 # 노시진은 오르비아트 위주, 유진환은 마리안웨딩 위주, 이지연은 남는 걸로 골고루 (2026-11-30)
 # 단 개수 비율(2:1:1)이 업체보다 먼저 — 그 업체 칸이 모자라면 다른 업체 칸을 줘서라도 개수를 맞춘다.
 EDIT_PREFER = {"노시진": "오르비", "유진환": "마리안웨딩"}
-# 초상권 금지 신부는 신부이름(D) 칸을 사장님이 쓰던 연한 빨강으로 칠한다. 문제없는 사람은 그대로.
-NO_PHOTO_BG = {"red": 0.95686275, "green": 0.8, "blue": 0.8}  # #F4CCCC
+# 초상권 금지 신부는 신부이름(D) 칸을 진노랑으로 칠한다. 문제없는 사람은 그대로.
+# 진노랑 #FFFF00 — 연한 빨강은 편집팀이 '특이사항' 표시로 쓰던 색이라 겹친다(2026-11-30 이지연 요청)
+NO_PHOTO_BG = {"red": 1, "green": 1, "blue": 0}
 NO_PHOTO_NEG = re.compile(r"비동의|미동의|거부|금지|보호|원치|원하지|않|동의\s*[xX×]|[xX×]")
 
 
@@ -328,8 +329,7 @@ def write_notes(sh, notes):
 
 
 def is_painted(bg):
-    return bool(bg) and abs(bg.get("red", 0) - 0.957) < 0.02 and abs(bg.get("green", 0) - 0.8) < 0.02 \
-        and abs(bg.get("blue", 0) - 0.8) < 0.02
+    return bool(bg) and all(abs(bg.get(k, 0) - NO_PHOTO_BG[k]) < 0.02 for k in NO_PHOTO_BG)
 
 
 def paint_pass(sh, rows, events, since, dry=False):
