@@ -141,8 +141,7 @@ def main():
                 notes = [v for k, v in VENUE_NOTES.items() if k in t or k in hall]
                 if party:
                     notes.append("피로연(연회) 촬영 있음 — 예식 후 약 2시간까지")
-                if re.search(r"초상권", t):
-                    notes.append("초상권 비동의 — SNS·홈페이지 게시 금지")
+                # 초상권 비동의는 실장 전달문에 적지 않는다 — 적으면 나머지는 써도 되는 것처럼 보임(2026-11-27 사장님)
 
                 hall = clean_hall(hall)
                 if re.match(r"^(지하|\d)", hall):  # 층·홀만 적혀 있으면 제목의 예식장 이름을 앞에 붙임
@@ -164,7 +163,7 @@ def main():
                 if gap < 60:
                     warn.append(f"{a['d']} {a['bride']}→{b['bride']} 여유 {gap}분")
         brands = "·".join(dict.fromkeys(x["brand"] for x in rows))
-        out = [f"[{brands}] 2027년 촬영 일정 ({name} 실장님)", ""]
+        out = [f"{name}실장님 일정표", ""]
         for i, x in enumerate(rows, 1):
             wd = "월화수목금토일"[dt.date.fromisoformat(x["d"]).weekday()]
             out.append(f"{i}) {x['d'].replace('-', '.')}({wd}) {fmt(x['when']) if x['when'] else '시간 확인 필요'}")
@@ -178,7 +177,7 @@ def main():
             for n in x["notes"]:
                 out.append(f"   ※ {n}")
             out.append("")
-        path = os.path.expanduser(f"~/Downloads/실장전달_{name}_2027.txt")
+        path = os.path.expanduser(f"~/Downloads/{name}실장님 일정표.txt")
         open(path, "w").write("\n".join(out))
         print(f"{name}: {len(rows)}건, 연회 {sum(x['party'] for x in rows)}건 → {path}" + (f"  ⚠ {warn}" if warn else ""))
 
