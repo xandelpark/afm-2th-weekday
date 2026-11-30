@@ -33,9 +33,11 @@ CALENDARS = [("orbiart01@gmail.com", "오르비"), ("schedulemanager05@gmail.com
 CHECK_DAYS = 14  # 이미 채운 줄 중 캘린더와 다시 맞춰 볼 기간
 # 직원 작가 — 자기가 찍은 건 자기가 편집한다. 그 외 편집자는 사장님이 정한다.
 STAFF = {"노시진", "유진환", "이지연", "배지현", "김희채", "박혜지", "김재형"}
-# 편집 배정 — 한 주(월~일, 예식 날짜 기준)에 자기 촬영분 포함 이만큼 되게 빈 편집자 칸을 채운다 (2026-11-30 사장님).
-# 유진환·노시진은 사장님 밑 다른 작가들 편집도 해서 4개, 이지연 10개. 나머지 빈칸은 사장님이 정한다.
-EDIT_QUOTA = {"이지연": 10, "유진환": 4, "노시진": 4}
+# 편집 배정 — 빈 편집자(K) 칸을 남기지 않고 다 채운다. 한 주(월~일, 예식 날짜 기준) 안에서
+# 자기 촬영분 포함 이지연 : 노시진 : 유진환 = 2 : 1 : 1 이 되게 (2026-11-30 사장님).
+EDIT_RATIO = {"이지연": 2, "노시진": 1, "유진환": 1}
+# 노시진은 오르비아트 위주, 유진환은 마리안웨딩 위주, 이지연은 남는 걸로 골고루 (2026-11-30)
+EDIT_PREFER = {"노시진": "오르비", "유진환": "마리안웨딩"}
 # 초상권 금지 신부는 신부이름(D) 칸을 사장님이 쓰던 연한 빨강으로 칠한다. 문제없는 사람은 그대로.
 NO_PHOTO_BG = {"red": 0.95686275, "green": 0.8, "blue": 0.8}  # #F4CCCC
 NO_PHOTO_NEG = re.compile(r"비동의|미동의|거부|금지|보호|원치|원하지|않|동의\s*[xX×]|[xX×]")
@@ -362,34 +364,43 @@ def paint_pass(sh, rows, events, since, dry=False):
 
 
 def assign_editors(sh, rows, monday, dry=False):
-    """monday 주의 빈 편집자(K) 칸을 EDIT_QUOTA 만큼 나눠 채운다. 주 안에 고르게 섞이도록 비례 배분."""
+    """monday 주의 빈 편집자(K) 칸을 전부 채운다. 매번 비율보다 가장 모자란 사람에게."""
     days = {str(monday + dt.timedelta(days=i)) for i in range(7)}
     week = [(rn, r) for rn, r in rows if r[0] in days and r[3].strip()]
-    have = {n: sum(1 for _, r in week if norm(r[10]).startswith(n)) for n in EDIT_QUOTA}
-    need = {n: max(0, q - have[n]) for n, q in EDIT_QUOTA.items()}
+    W = sum(EDIT_RATIO.values())
+    who = lambda k: next((n for n in EDIT_RATIO if norm(k).startswith(n)), None)
+    have = {n: sum(1 for _, r in week if who(r[10]) == n) for n in EDIT_RATIO}
+    cnt = dict(have)
     blank = [rn for rn, r in week if not r[10].strip()]
-    total = sum(need.values())
-    given = {n: 0 for n in EDIT_QUOTA}
-    picks = []
-    m = min(total, len(blank))
-    spots = [blank[int(k * len(blank) / m)] for k in range(m)] if m else []  # 토·일 고르게
-    for k in range(m):
-        n = max((n for n in need if given[n] < need[n]),
-                key=lambda n: need[n] * (k + 1) / total - given[n])
-        given[n] += 1
-        picks.append((spots[k], n))
+    by = dict(week)
+    # 1) 몇 개씩 줄지: 매번 비율보다 가장 모자란 사람
+    order = []
+    for _ in blank:
+        tot = sum(cnt.values()) + 1
+        n = max(EDIT_RATIO, key=lambda n: (tot * EDIT_RATIO[n] / W - cnt[n], EDIT_RATIO[n]))
+        cnt[n] += 1
+        order.append(n)
+    # 2) 어느 칸을 줄지: 선호 업체가 있는 사람은 그 업체 칸에서 고르게 먼저 고른다
+    free, picks = list(blank), []
+    for n, cal_label in EDIT_PREFER.items():
+        k = order.count(n)
+        pool = [rn for rn in free if by[rn][2] == cal_label]
+        pool = [pool[int(i * len(pool) / k)] for i in range(min(k, len(pool)))] if k else []
+        if k > len(pool):  # 그 업체 칸이 모자라면 다른 업체 칸에서
+            pool += [rn for rn in free if rn not in pool][:k - len(pool)]
+        for rn in pool:
+            free.remove(rn)
+            picks.append((rn, n))
+        order = [x for x in order if x != n]
+    picks += list(zip(free, order))
+    picks.sort()
     if picks and not dry:
         sh.spreadsheets().values().batchUpdate(spreadsheetId=SPREADSHEET_ID, body={
             "valueInputOption": "RAW",
             "data": [{"range": f"{SHEET}!K{rn}", "values": [[n]]} for rn, n in picks]}).execute()
-    by = {r_: r for r_, r in week}
-    lines = [f"편집 배정 {monday}~{monday + dt.timedelta(days=6)}: 빈칸 {len(blank)} → "
-             + ", ".join(f"{n} +{given[n]} (총 {have[n] + given[n]})" for n in EDIT_QUOTA)
-             + f" · 남은 빈칸 {len(blank) - len(picks)}" + (" (미리보기)" if dry else "")]
+    lines = [f"편집 배정 {monday}~{monday + dt.timedelta(days=6)}: 빈칸 {len(blank)} 다 채움 → "
+             + ", ".join(f"{n} {have[n]}→{cnt[n]}" for n in EDIT_RATIO) + (" (미리보기)" if dry else "")]
     lines += [f"  {by[rn][0]} {by[rn][3]}(행 {rn}, 촬영 {by[rn][6]}) → {n}" for rn, n in picks]
-    left = [rn for rn in blank if rn not in dict(picks)]
-    if left:
-        lines.append("  남은 빈칸: " + ", ".join(f"{by[rn][0][5:]} {by[rn][3]}({by[rn][6]})" for rn in left))
     return lines
 
 
