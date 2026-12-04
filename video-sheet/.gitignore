@@ -4,3 +4,4 @@ logs/
 __pycache__/
 skip_calendars.txt
 token_calwrite.json
+private/
